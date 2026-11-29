@@ -186,6 +186,9 @@ relay plugin install     # 渲染 marketplace + codex plugin marketplace add + c
   当前解释器与 `-m relay.mcp`，并把包根目录写进 `PYTHONPATH`，所以不需要你手改路径。
 - 插件进程随 Codex 会话生灭，因此 `relay_start` 用「脱离进程」方式拉起控制器，关闭会话不会中断工作链。
 - 已注册 ≠ 已加载：**必须重启 Codex**，否则会话里看不到任何 `relay_*` 工具。
+- 自动交接需要在桌面端「设置 → Hooks」或 CLI 的 `/hooks` 中信任 `PreCompact`、`PostCompact`、`Stop` 和 `UserPromptSubmit`。安装或升级后，按 Codex 提示重新审核新版钩子。
+- 普通聊天的存档位于 Relay 数据目录的 `handoff-checkpoints/`。Windows 默认使用 `%LOCALAPPDATA%\CodexPotterRelay`，可通过 `CODEXPOTTER_RELAY_HOME` 自行指定位置。
+- 0.1.3 的四个钩子已在 Codex CLI `0.171.0-alpha.13.2` 验证。检测到无法保留的目录权限时，Relay 会让原聊天继续。
 - 会话内调用工具与 `$relay` 技能是否被加载，属于人工验收项，目前状态见
   [未验证与已知限制.md](未验证与已知限制.md) 第 18 条，不要在文档里把它当作已证明的能力。
 

@@ -37,6 +37,15 @@ class AppServerError(RuntimeError):
     """Raised when the app server cannot be started, dies, or returns an error."""
 
 
+class AppServerRpcError(AppServerError):
+    """A received JSON-RPC rejection, distinct from uncertain transport failure."""
+
+    def __init__(self, method: str, error: dict[str, Any]) -> None:
+        self.code = error.get("code")
+        self.rpc_message = str(error.get("message", ""))
+        super().__init__(f"{method} failed: {error}")
+
+
 class AppServerUnavailable(AppServerError):
     """Raised when the app server process exits before completing a request."""
 
@@ -256,7 +265,7 @@ class AppServer:
                 self._pending.pop(request_id, None)
             raise AppServerError(f"timeout waiting for {method} response")
         if pending.error is not None:
-            raise AppServerError(f"{method} failed: {pending.error}")
+            raise AppServerRpcError(method, pending.error)
         return pending.result or {}
 
     def notify(self, method: str, params: dict[str, Any] | None = None) -> None:

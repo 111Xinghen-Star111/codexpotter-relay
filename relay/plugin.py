@@ -1,6 +1,6 @@
 """Package the Relay as a Codex plugin.
 
-A Codex plugin is a directory with a ``plugin.json`` manifest, an ``mcp.json``
+A Codex plugin uses a ``.codex-plugin/plugin.json`` manifest, an ``mcp.json``
 server declaration and optional ``skills/``. Plugins come from a *marketplace*,
 which is a directory containing ``.agents/plugins/marketplace.json``.
 
@@ -14,6 +14,7 @@ anything.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,16 +22,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .codex_env import find_codex_executable
-from .paths import codex_home, relay_home
+from .paths import ENV_HOME, codex_home, relay_home
 
 MARKETPLACE_NAME = "codexpotter-relay-local"
 PLUGIN_NAME = "codexpotter-relay"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = __version__
+TURN_HOOKS_PATH = "./hooks/hooks.json"
 
 PLUGIN_DESCRIPTION = (
     "Run a Codex work chain unattended: when the context window fills, the relay "
-    "opens a brand new Codex session, hands the work over and keeps going."
+    "opens a brand new Codex session and hands the work over. With trusted hooks, "
+    "Relay also hands off ordinary local chats before a second automatic compaction."
 )
 
 
@@ -80,46 +84,37 @@ def render_plugin(root: Path | None = None) -> PluginPaths:
     }
     _write_json(paths.manifest, manifest)
 
-    plugin_manifest = {
-        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-        "name": PLUGIN_NAME,
-        "version": PLUGIN_VERSION,
-        "description": PLUGIN_DESCRIPTION,
-        "author": {"name": "CodexPotter Relay"},
-        "extensions": {
-            "com.openai": {
-                "requires_local_executor": True,
-                "interface": {
-                    "displayName": "CodexPotter Relay",
-                    "shortDescription": "自动跨会话接力开发",
-                    "longDescription": (
-                        "提交一次开发目标，Relay 在后台持续执行；上下文接近上限时自动创建"
-                        "全新 Codex 会话并交接未完成工作，直到任务完成并生成报告。"
-                    ),
-                    "developerName": "CodexPotter Relay",
-                    "category": "Productivity",
-                    "capabilities": ["Local", "Automation"],
-                    "defaultPrompt": "用 relay 接手这个仓库：先 relay_doctor，再 relay_start 一个目标。",
-                },
-            }
-        },
-    }
-    _write_json(plugin / "plugin.json", plugin_manifest)
+    # The Codex compatibility manifest supports local interpreter paths and
+    # bundled hooks. Remove the old generated root manifest, which otherwise
+    # takes precedence when a 0.1.0 installation is rendered again.
+    root_manifest = plugin / "plugin.json"
+    if root_manifest.is_file():
+        previous = json.loads(root_manifest.read_text(encoding="utf-8"))
+        if previous.get("name") != PLUGIN_NAME:
+            raise ValueError(f"Unexpected manifest at {root_manifest}")
+        root_manifest.unlink()
     _write_json(
         plugin / ".codex-plugin" / "plugin.json",
         {
             "name": PLUGIN_NAME,
             "version": PLUGIN_VERSION,
             "description": PLUGIN_DESCRIPTION,
+            "hooks": TURN_HOOKS_PATH,
+            "mcpServers": "./mcp.json",
             "interface": {
                 "displayName": "CodexPotter Relay",
                 "shortDescription": "自动跨会话接力开发",
+                "longDescription": "后台运行开发目标，并让达到上下文阈值的本机聊天存档续接。",
+                "developerName": "CodexPotter Relay",
                 "category": "Productivity",
+                "capabilities": ["Local", "Automation"],
+                "defaultPrompt": "用 relay 接手这个仓库：先 relay_doctor，再 relay_start 一个目标。",
             },
         },
     )
 
     interpreter = sys.executable or "python"
+    data_root = relay_home().resolve()
     mcp_manifest = {
         "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
         "mcpServers": {
@@ -127,17 +122,57 @@ def render_plugin(root: Path | None = None) -> PluginPaths:
                 "type": "stdio",
                 "command": interpreter,
                 "args": ["-m", "relay.mcp"],
-                "cwd": "${PLUGIN_ROOT}",
+                "cwd": str(package_root()),
                 "env": {
                     "PYTHONPATH": str(package_root()),
                     "PYTHONIOENCODING": "utf-8",
+                    ENV_HOME: str(data_root),
                 },
             }
         },
     }
     _write_json(plugin / "mcp.json", mcp_manifest)
+    _write_turn_hooks(plugin, interpreter, data_root)
     (plugin / "skills" / "relay" / "SKILL.md").write_text(_skill_text(), encoding="utf-8")
     return paths
+
+
+def _write_turn_hooks(plugin: Path, interpreter: str, data_root: Path) -> None:
+    """Bundle the reviewed worker script and render machine-local command paths."""
+    hook_dir = plugin / "hooks"
+    runtime = hook_dir / "relay"
+    runtime.mkdir(parents=True, exist_ok=True)
+    for module in Path(__file__).parent.glob("*.py"):
+        shutil.copyfile(module, runtime / module.name)
+    shutil.copyfile(Path(__file__).with_name("turn_handoff.py"), hook_dir / "relay_turn.py")
+    state_path = str(data_root / "relay-second-compaction.db")
+    command = (
+        f"{ENV_HOME}={shlex.quote(str(data_root))} {shlex.quote(interpreter)} "
+        f'-E -s -S -B "$PLUGIN_ROOT/hooks/relay_turn.py" {shlex.quote(state_path)}'
+    )
+    command_windows = (
+        f"$env:{ENV_HOME} = {_powershell_quote(str(data_root))}; & {_powershell_quote(interpreter)} "
+        f"-E -s -S -B (Join-Path $env:PLUGIN_ROOT 'hooks/relay_turn.py') {_powershell_quote(state_path)}"
+    )
+    handler = {
+        "type": "command",
+        "command": command,
+        "commandWindows": command_windows,
+        "timeout": 8,
+    }
+    events = {
+        "Stop": [{"hooks": [handler]}],
+        "PreCompact": [{"matcher": "auto", "hooks": [handler]}],
+        "PostCompact": [{"matcher": "auto", "hooks": [handler]}],
+        "UserPromptSubmit": [{"hooks": [handler]}],
+    }
+    _write_json(hook_dir / "hooks.json", {"hooks": events})
+
+
+def _powershell_quote(value: str) -> str:
+    for apostrophe in ("'", "\u2018", "\u2019"):
+        value = value.replace(apostrophe, apostrophe * 2)
+    return f"'{value}'"
 
 
 def _skill_text() -> str:
@@ -180,6 +215,15 @@ not report completion until it passes.
 - `relay_pause` / `relay_resume` / `relay_stop`
 - `relay_checkpoint` — snapshot now
 - `relay_recover` — take over chains a crashed controller left running
+
+## Ordinary local chats
+
+Trust the four Relay hooks in Codex to enable automatic handoff. The first
+automatic compaction arms it. Relay can hand off at a safe turn end with
+70% to 90% context usage, inclusive, or before the next automatic compaction.
+It saves a checkpoint, starts a fresh chat after the source turn stops, and
+carries over unfinished work and any active goal's remaining token budget.
+Manual compaction does not count. Managed Relay chains keep their own controller.
 
 ## What to tell the user
 

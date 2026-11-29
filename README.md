@@ -40,10 +40,11 @@
 
 ### 2.4 Codex 集成（已实现 + 部分待验证）
 
-- **插件形态**：`relay plugin install` 在本机渲染一个 marketplace 与插件目录（`plugin.json` / `mcp.json` / `skills/relay/SKILL.md`），再通过 `codex plugin marketplace add` 与 `codex plugin add` 注册，注册后**重启 Codex** 生效。
+- **插件安装**运行 `relay plugin install`，重启 Codex，再到「设置 → Hooks」审阅并信任 Relay 的四个钩子。CLI 中可以用 `/hooks` 审阅。
+- **本机聊天自动交接**在第一次自动压缩后启用。之后如果当前轮安全收尾时上下文用量在 **70%～90%（含边界）**，Relay 会存档并让新聊天继续。若下一次自动压缩先到，Relay 会在压缩前检查交接条件。正在运行的已识别后台命令结束后再交接。
 - **11 个 MCP 工具**：`relay_start`、`relay_status`、`relay_chains`、`relay_report`、`relay_add_requirement`、`relay_checkpoint`、`relay_pause`、`relay_resume`、`relay_stop`、`relay_recover`、`relay_doctor`。
 - **会话可辨识**（已实现）：每个由 Relay 创建的会话都会调用 `thread/name/set` 命名为 `Relay <chain 短 id> #<序号> · <当前任务>`，并写入分支、HEAD、远端地址元数据。纯协议调用，不消耗模型额度。
-- **实验性**：`relay hooks install` 的托管 `[hooks]` 块会写入 Codex 配置，但实测的 Codex `0.167.0-alpha.3.2` **不执行用户配置里的 hook**，状态采集实际走 app-server 通知通道。该能力保留，待 Codex 放开后自动生效。
+- **工作链状态采集**继续使用 app-server 通知。`relay hooks install` 是旧的可选采集方式，详见[已知限制](docs/未验证与已知限制.md)。
 - **计划中**：桌面版自动弹窗/焦点切换；把新要求注入到**正在执行的那一轮**（需要 `turn/steer` 增强）。
 
 ### 2.5 运维与可观测（已实现）
